@@ -21,14 +21,14 @@ Grab the precompiled binaries from the [Releases](https://github.com/ComikZero/l
 
 ### Android
 1. Download and install `LocalGenStudio-Android-arm64.apk` (enable *Install unknown apps* if prompted).
-2. Open **Engine & Models** -> tap **Import Model** to pick any `.safetensors`, `.ckpt`, or `.gguf` file from your phone storage (or copy models into `Android/data/com.comikzero.localgen/files/models/` or `Documents/LocalGen/models/`).
+2. Tap the status button (top right) to open **Models & Engine**, then tap **Import Model** to pick any `.safetensors`, `.ckpt`, or `.gguf` file from your phone storage (or copy models into `Android/data/com.comikzero.localgen/files/models/` or `Documents/LocalGen/models/`).
 3. Your phone's RAM tier is auto-selected on launch. Tap **Start Engine**, then generate or inpaint!
 
 ### Windows 11
 1. Extract `LocalGenStudio-Windows11-x64.zip` anywhere on your PC.
 2. Drop your `.safetensors`, `.ckpt`, or `.gguf` models into the `models/` folder.
 3. Double-click `LocalGenStudio.exe`.
-4. Select your model in **Engine & Models**, pick **Win11 Combined RAM+VRAM** (or **Max Speed VRAM-Only**), and click **Start Engine**.
+4. Open **Models & Engine** (status button, top right), select your model, pick **Win11 Combined RAM+VRAM** (or **Max Speed VRAM-Only**), and click **Start Engine**.
 
 ## Project Structure
 - `shared-ui/` — Shared HTML5/CSS/JS studio interface & touch/mouse inpainting canvas
@@ -37,3 +37,6 @@ Grab the precompiled binaries from the [Releases](https://github.com/ComikZero/l
 
 ## License
 MIT License — see [LICENSE](LICENSE). Bundled `stable-diffusion.cpp` binaries are MIT-licensed.
+
+## v1.1.0 UI
+Simplified layout: three tabs (**Create**, **Inpaint**, **Gallery**), with models, engine start/stop and performance profiles in a **Models & Engine** panel opened from the status button at the top right. Advanced options are collapsed by default.
