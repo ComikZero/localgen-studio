@@ -1,0 +1,17 @@
+# Compiled releases & binaries
+releases/
+*.apk
+*.apk.idsig
+*.zip
+*.exe
+*.dll
+*.so
+*.jks
+
+# Synced UI copies & user data
+windows/ui/
+windows/models/
+windows/outputs/
+android/src/main/assets/www/
+models/
+outputs/

@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>LocalGen Studio — Local AI Image & Inpainting</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-dot"></div>
+      <div>
+        <div class="brand-title">LocalGen Studio</div>
+        <div class="brand-sub" id="hwSummary">Detecting hardware...</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="badge" id="tierBadge">Tier: --</span>
+      <span class="status-pill stopped" id="engineStatus">Engine: Stopped</span>
+      <button class="btn btn-primary btn-sm" id="btnToggleEngine">Start Engine</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" role="tablist">
+    <button class="tab-btn active" data-tab="txt2img">Text to Image</button>
+    <button class="tab-btn" data-tab="img2img">Img2Img</button>
+    <button class="tab-btn" data-tab="inpaint">Inpaint</button>
+    <button class="tab-btn" data-tab="engine">Engine &amp; Models</button>
+    <button class="tab-btn" data-tab="gallery">Gallery</button>
+  </nav>
+
+  <main class="workspace">
+    <!-- TAB: TXT2IMG / IMG2IMG / INPAINT SHARED STUDIO -->
+    <section class="panel-grid" id="studioView">
+      <div class="controls-col">
+        <!-- INPAINT / IMG2IMG SOURCE PANEL -->
+        <div class="card hidden" id="img2imgSourceCard">
+          <div class="card-header">
+            <h3>Source Image (Img2Img)</h3>
+            <label class="btn btn-secondary btn-sm file-label">
+              Load Image
+              <input type="file" id="img2imgFileInput" accept="image/*" hidden />
+            </label>
+          </div>
+          <div class="img-preview-box" id="img2imgPreviewBox">
+            <span class="muted">Upload an image or click "Send to Img2Img" from a generated result.</span>
+          </div>
+          <div class="field-row">
+            <label>Denoise Strength: <strong id="img2imgDenoiseVal">0.65</strong></label>
+            <input type="range" id="img2imgDenoise" min="0.05" max="1.0" step="0.05" value="0.65" />
+          </div>
+        </div>
+
+        <div class="card hidden" id="inpaintToolbarCard">
+          <div class="card-header">
+            <h3>Inpaint Mask Editor</h3>
+            <label class="btn btn-secondary btn-sm file-label">
+              Load Image
+              <input type="file" id="inpaintFileInput" accept="image/*" hidden />
+            </label>
+          </div>
+          <div class="inpaint-tools">
+            <button class="btn btn-sm active-tool" id="toolBrush">Brush</button>
+            <button class="btn btn-sm" id="toolEraser">Eraser</button>
+            <button class="btn btn-sm" id="btnMaskUndo">Undo</button>
+            <button class="btn btn-sm" id="btnMaskRedo">Redo</button>
+            <button class="btn btn-sm" id="btnMaskInvert">Invert</button>
+            <button class="btn btn-sm btn-danger" id="btnMaskClear">Clear</button>
+          </div>
+          <div class="grid-2">
+            <div class="field-row">
+              <label>Brush Size: <strong id="brushSizeVal">36</strong> px</label>
+              <input type="range" id="brushSize" min="4" max="160" step="2" value="36" />
+            </div>
+            <div class="field-row">
+              <label>Mask Feather: <strong id="maskFeatherVal">6</strong> px</label>
+              <input type="range" id="maskFeather" min="0" max="32" step="1" value="6" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field-row">
+              <label>Overlay Opacity: <strong id="maskOpacityVal">55%</strong></label>
+              <input type="range" id="maskOpacity" min="10" max="100" step="5" value="55" />
+            </div>
+            <div class="field-row">
+              <label>Mask Color</label>
+              <div class="color-swatches">
+                <button class="swatch active" data-color="#ff2d87" style="background:#ff2d87"></button>
+                <button class="swatch" data-color="#00e5ff" style="background:#00e5ff"></button>
+                <button class="swatch" data-color="#ff5252" style="background:#ff5252"></button>
+                <button class="swatch" data-color="#4caf50" style="background:#4caf50"></button>
+                <button class="swatch" data-color="#ffffff" style="background:#ffffff"></button>
+              </div>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>Inpaint Denoise Strength: <strong id="inpaintDenoiseVal">0.75</strong></label>
+            <input type="range" id="inpaintDenoise" min="0.10" max="1.0" step="0.05" value="0.75" />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="inpaintInvertFlag" />
+            <span>Invert mask on server (inpaint outside painted area)</span>
+          </label>
+        </div>
+
+        <!-- PROMPT CARD -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Prompt</h3>
+            <div class="preset-chips">
+              <button class="chip" data-preset="illustrious">Illustrious / NoobAI</button>
+              <button class="chip" data-preset="animagine">Animagine XL</button>
+              <button class="chip" data-preset="sd15">SD 1.5 Anime</button>
+              <button class="chip" data-preset="photo">Photo</button>
+            </div>
+          </div>
+          <textarea id="promptInput" rows="4" placeholder="Describe what you want to generate (NovelAI / Danbooru tags or natural language)..."></textarea>
+          <label class="field-label" for="negPromptInput">Negative Prompt</label>
+          <textarea id="negPromptInput" rows="2" placeholder="lowres, bad anatomy, worst quality, low quality, blurry..."></textarea>
+        </div>
+
+        <!-- GENERATION PARAMETERS -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Parameters</h3>
+            <div class="preset-chips">
+              <button class="chip size-chip" data-w="512" data-h="512">512&sup2;</button>
+              <button class="chip size-chip" data-w="512" data-h="768">512&times;768</button>
+              <button class="chip size-chip" data-w="832" data-h="1216">NAI Portrait</button>
+              <button class="chip size-chip" data-w="1216" data-h="832">NAI Landscape</button>
+              <button class="chip size-chip" data-w="1024" data-h="1024">1024&sup2;</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field-row">
+              <label>Width</label>
+              <input type="number" id="widthInput" value="512" step="64" min="256" max="2048" />
+            </div>
+            <div class="field-row">
+              <label>Height</label>
+              <input type="number" id="heightInput" value="512" step="64" min="256" max="2048" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field-row">
+              <label>Steps: <strong id="stepsVal">24</strong></label>
+              <input type="range" id="stepsInput" min="1" max="80" value="24" />
+            </div>
+            <div class="field-row">
+              <label>CFG Scale: <strong id="cfgVal">6.5</strong></label>
+              <input type="range" id="cfgInput" min="1" max="20" step="0.5" value="6.5" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field-row">
+              <label>Sampler</label>
+              <select id="samplerSelect">
+                <option value="euler_a" selected>Euler a (Recommended Anime)</option>
+                <option value="euler">Euler</option>
+                <option value="dpm++2m">DPM++ 2M</option>
+                <option value="dpm++2s_a">DPM++ 2S a</option>
+                <option value="dpm2">DPM2</option>
+                <option value="heun">Heun</option>
+                <option value="lcm">LCM</option>
+                <option value="tcd">TCD</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>Scheduler</label>
+              <select id="schedulerSelect">
+                <option value="karras" selected>Karras</option>
+                <option value="discrete">Discrete</option>
+                <option value="exponential">Exponential</option>
+                <option value="ays">AYS</option>
+                <option value="gits">GITS</option>
+                <option value="smoothstep">Smoothstep</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field-row">
+              <label>Seed (-1 random)</label>
+              <input type="number" id="seedInput" value="-1" />
+            </div>
+            <div class="field-row">
+              <label>CLIP Skip</label>
+              <input type="number" id="clipSkipInput" value="2" min="-1" max="12" />
+            </div>
+            <div class="field-row">
+              <label>Batch</label>
+              <input type="number" id="batchInput" value="1" min="1" max="4" />
+            </div>
+          </div>
+          <button class="btn btn-primary btn-generate" id="btnGenerate">Generate Image</button>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: OUTPUT / INPAINT CANVAS -->
+      <div class="canvas-col">
+        <!-- INPAINT INTERACTIVE CANVAS -->
+        <div class="card hidden" id="inpaintCanvasCard">
+          <div class="card-header">
+            <h3>Paint Mask Over Area to Regenerate</h3>
+            <span class="muted" id="inpaintDims">No image loaded</span>
+          </div>
+          <div class="inpaint-stage" id="inpaintStage">
+            <div class="inpaint-empty" id="inpaintEmpty">
+              <p>Load an image or click <strong>Send to Inpaint</strong> on any generated image.</p>
+              <p class="muted">Paint with mouse or finger over the area you want to replace.</p>
+            </div>
+            <div class="canvas-stack hidden" id="canvasStack">
+              <canvas id="baseCanvas"></canvas>
+              <canvas id="maskCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- LIVE PROGRESS & RESULT -->
+        <div class="card" id="outputCard">
+          <div class="card-header">
+            <h3>Output</h3>
+            <div class="output-actions" id="outputActions">
+              <button class="btn btn-secondary btn-sm" id="btnSendInpaint" disabled>Send to Inpaint</button>
+              <button class="btn btn-secondary btn-sm" id="btnSendImg2Img" disabled>Send to Img2Img</button>
+              <button class="btn btn-secondary btn-sm" id="btnDownloadOut" disabled>Save PNG</button>
+            </div>
+          </div>
+          <div class="progress-wrap hidden" id="progressWrap">
+            <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+            <div class="progress-meta">
+              <span id="progressText">Generating...</span>
+              <span id="progressPct">0%</span>
+            </div>
+          </div>
+          <div class="result-stage" id="resultStage">
+            <div class="muted center-msg" id="resultPlaceholder">
+              Start the engine in <strong>Engine &amp; Models</strong> (select a local .safetensors / .gguf model) and click <strong>Generate</strong>.
+            </div>
+            <img id="resultImage" class="hidden" alt="Generated output" />
+          </div>
+          <div class="status-banner hidden" id="errorBanner"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: ENGINE & MODELS -->
+    <section class="single-col hidden" id="engineView">
+      <div class="card">
+        <div class="card-header">
+          <h3>Hardware Profile &amp; Version</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAutoDetect">Auto-Detect Best Tier</button>
+        </div>
+        <p class="muted" id="hwDetailsText">Loading system hardware info...</p>
+        <div class="tier-grid" id="tierGrid">
+          <button class="tier-card" data-tier="android-lite">
+            <div class="tier-name">Android Lite</div>
+            <div class="tier-ram">4–6 GB RAM</div>
+            <div class="tier-desc">SD 1.5 (512&sup2;), VAE tiling, CLIP &amp; VAE on CPU, mmap enabled.</div>
+          </button>
+          <button class="tier-card" data-tier="android-balanced">
+            <div class="tier-name">Android Balanced</div>
+            <div class="tier-ram">6–8 GB RAM</div>
+            <div class="tier-desc">SD 1.5 + Q4 GGUF SDXL, CPU/Vulkan offloading, VAE tiling.</div>
+          </button>
+          <button class="tier-card" data-tier="android-high">
+            <div class="tier-name">Android High-Spec</div>
+            <div class="tier-ram">12+ GB RAM</div>
+            <div class="tier-desc">Illustrious / NoobAI / Animagine XL &amp; Anima, Vulkan GPU + CPU fallback.</div>
+          </button>
+          <button class="tier-card" data-tier="win-vram">
+            <div class="tier-name">Win11 Max Speed</div>
+            <div class="tier-ram">VRAM-Only</div>
+            <div class="tier-desc">Full GPU execution (Vulkan/CUDA). Fastest when model fits in VRAM.</div>
+          </button>
+          <button class="tier-card" data-tier="win-combined">
+            <div class="tier-name">Win11 Combined RAM+VRAM</div>
+            <div class="tier-ram">NVIDIA / AMD / Intel</div>
+            <div class="tier-desc">Taps system RAM + GPU VRAM simultaneously via --offload-to-cpu &amp; --params-backend.</div>
+          </button>
+          <button class="tier-card" data-tier="win-ultra-low-vram">
+            <div class="tier-name">Win11 Ultra Low-VRAM</div>
+            <div class="tier-ram">Massive Models</div>
+            <div class="tier-desc">Strict VRAM cap, TE+VAE on CPU, segmented compute ON, VAE tiling.</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>Local Models (Uncensored / No Filter)</h3>
+          <div class="row-gap">
+            <button class="btn btn-secondary btn-sm" id="btnPickModelNative">Import Model</button>
+            <button class="btn btn-secondary btn-sm" id="btnRefreshModels">Refresh List</button>
+          </div>
+        </div>
+        <p class="muted" id="modelsDirHint">Models directory: ./models</p>
+        <div class="field-row">
+          <label>Checkpoint Model (.safetensors / .ckpt / .gguf)</label>
+          <select id="modelSelect">
+            <option value="">-- Select a model file --</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Or Manual Model Path</label>
+          <input type="text" id="modelPathInput" placeholder="e.g. models/waiNSFWIllustrious_v140.safetensors or models/sdxl-q4.gguf" />
+        </div>
+        <details class="advanced-box">
+          <summary>Optional Separate Components (Anima / Flux / Custom VAE / LoRA)</summary>
+          <div class="grid-2" style="margin-top:10px">
+            <div class="field-row">
+              <label>Diffusion Model (--diffusion-model)</label>
+              <input type="text" id="diffusionModelInput" placeholder="Optional separate UNet/DiT" />
+            </div>
+            <div class="field-row">
+              <label>VAE (--vae)</label>
+              <input type="text" id="vaePathInput" placeholder="Optional custom VAE" />
+            </div>
+            <div class="field-row">
+              <label>CLIP-L (--clip_l)</label>
+              <input type="text" id="clipLInput" placeholder="Optional CLIP-L" />
+            </div>
+            <div class="field-row">
+              <label>T5-XXL (--t5xxl)</label>
+              <input type="text" id="t5Input" placeholder="Optional T5-XXL" />
+            </div>
+            <div class="field-row">
+              <label>LoRA Directory (--lora-model-dir)</label>
+              <input type="text" id="loraDirInput" placeholder="Optional LoRA folder" />
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>Backend &amp; Combined RAM + VRAM Offloading</h3>
+        </div>
+        <div class="grid-3">
+          <div class="field-row">
+            <label>Compute Backend</label>
+            <select id="backendSelect">
+              <option value="vulkan">Vulkan GPU (NVIDIA / AMD / Intel / Android)</option>
+              <option value="cpu">CPU (Universal Fallback)</option>
+              <option value="cuda">CUDA (NVIDIA Windows)</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Params Backend (--params-backend)</label>
+            <select id="paramsBackendSelect">
+              <option value="">Default (Auto)</option>
+              <option value="cpu">cpu (Hold weights in System RAM)</option>
+              <option value="disk">disk (Stream from storage)</option>
+              <option value="diffusion=cpu,clip=cpu">diffusion=cpu,clip=cpu</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Segmented Compute</label>
+            <select id="segmentedSelect">
+              <option value="auto">auto (Recommended)</option>
+              <option value="on">on (Force low-VRAM split)</option>
+              <option value="off">off (Monolithic)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field-row">
+            <label>Max VRAM Budget (GiB, 0=Auto): <strong id="maxVramVal">0</strong></label>
+            <input type="range" id="maxVramInput" min="0" max="48" step="1" value="0" />
+          </div>
+          <div class="field-row">
+            <label>Max System RAM (GiB, 0=Auto): <strong id="maxRamVal">0</strong></label>
+            <input type="range" id="maxRamInput" min="0" max="128" step="1" value="0" />
+          </div>
+          <div class="field-row">
+            <label>CPU Threads (0=Auto)</label>
+            <input type="number" id="threadsInput" value="0" min="0" max="64" />
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="checkbox-row"><input type="checkbox" id="flagOffloadCpu" checked /> <span>--offload-to-cpu (Stream RAM &harr; VRAM)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="flagVaeTiling" checked /> <span>--vae-tiling (Save VRAM/RAM on decode)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="flagClipCpu" /> <span>--clip-on-cpu (Keep text encoder in RAM)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="flagVaeCpu" /> <span>--vae-on-cpu (Keep VAE in RAM)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="flagMmap" checked /> <span>--mmap (Memory-map weights)</span></label>
+        </div>
+        <div class="cmd-preview" id="cmdPreview">sd-server ...</div>
+        <div class="row-gap" style="margin-top:12px">
+          <button class="btn btn-primary" id="btnStartEngineMain">Start / Restart Engine</button>
+          <button class="btn btn-danger" id="btnStopEngineMain">Stop Engine</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>Engine Logs</h3>
+          <button class="btn btn-secondary btn-sm" id="btnRefreshLogs">Refresh</button>
+        </div>
+        <pre class="log-box" id="engineLogs">Engine not started yet.</pre>
+      </div>
+    </section>
+
+    <!-- TAB: GALLERY -->
+    <section class="single-col hidden" id="galleryView">
+      <div class="card">
+        <div class="card-header">
+          <h3>Local Output Gallery</h3>
+          <button class="btn btn-secondary btn-sm" id="btnRefreshGallery">Refresh</button>
+        </div>
+        <div class="gallery-grid" id="galleryGrid">
+          <p class="muted">No saved images yet.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
