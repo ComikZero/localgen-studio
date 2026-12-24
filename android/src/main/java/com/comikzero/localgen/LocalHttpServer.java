@@ -46,11 +46,22 @@ public class LocalHttpServer {
     private ServerSocket serverSocket;
     private ExecutorService pool;
     private volatile boolean alive = false;
-    private int boundPort = 7860;
 
     private final Object procLock = new Object();
     private Process sdProcess = null;
+    private String activeModelPath = "";
+    private String lastError = "";
     private final LinkedList<String> logLines = new LinkedList<>();
+
+    // Starter model download state
+    private final Object dlLock = new Object();
+    private volatile boolean dlActive = false;
+    private volatile boolean dlCancel = false;
+    private String dlFilename = "";
+    private long dlDownloaded = 0;
+    private long dlTotal = 0;
+    private String dlError = "";
+    private String dlDonePath = "";
 
     public LocalHttpServer(Context context) {
         this.context = context.getApplicationContext();
@@ -62,9 +73,7 @@ public class LocalHttpServer {
         this.outputsDir.mkdirs();
     }
 
-    public File getModelsDir() {
-        return modelsDir;
-    }
+    public File getModelsDir() { return modelsDir; }
 
     public int start() throws IOException {
         try {
@@ -72,7 +81,7 @@ public class LocalHttpServer {
         } catch (IOException e) {
             serverSocket = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
         }
-        boundPort = serverSocket.getLocalPort();
+        int boundPort = serverSocket.getLocalPort();
         alive = true;
         pool = Executors.newCachedThreadPool();
         pool.execute(() -> {
@@ -90,10 +99,9 @@ public class LocalHttpServer {
 
     public void stop() {
         alive = false;
+        dlCancel = true;
         stopEngine();
-        try {
-            if (serverSocket != null) serverSocket.close();
-        } catch (IOException ignored) {}
+        try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
         if (pool != null) pool.shutdownNow();
     }
 
@@ -106,7 +114,7 @@ public class LocalHttpServer {
 
     private String getLogs() {
         synchronized (logLines) {
-            if (logLines.isEmpty()) return "Engine not started yet.";
+            if (logLines.isEmpty()) return "Ready.";
             StringBuilder sb = new StringBuilder();
             for (String l : logLines) sb.append(l).append("\n");
             return sb.toString();
@@ -119,7 +127,6 @@ public class LocalHttpServer {
                 sdProcess.destroy();
                 try { sdProcess.destroyForcibly(); } catch (Throwable ignored) {}
                 sdProcess = null;
-                appendLog("[LocalGen] Engine stopped.");
             }
         }
     }
@@ -146,15 +153,25 @@ public class LocalHttpServer {
         }
     }
 
-    private void startEngine(JSONObject cfg) throws Exception {
+    private void startEngine(JSONObject cfg, boolean forceCpu) throws Exception {
         synchronized (procLock) {
             stopEngine();
-            synchronized (logLines) { logLines.clear(); }
+            lastError = "";
+            if (!forceCpu) {
+                synchronized (logLines) { logLines.clear(); }
+            }
 
             String nativeDir = context.getApplicationInfo().nativeLibraryDir;
             File bin = new File(nativeDir, "libsd_server.so");
             if (!bin.exists()) {
-                throw new IOException("libsd_server.so not found in " + nativeDir);
+                lastError = "Native binary libsd_server.so not found in " + nativeDir;
+                throw new IOException(lastError);
+            }
+
+            String modelPath = cfg.optString("modelPath", "").trim();
+            if (!modelPath.isEmpty() && !new File(modelPath).exists()) {
+                lastError = "Model file not found: " + modelPath;
+                throw new IOException(lastError);
             }
 
             List<String> cmd = new ArrayList<>();
@@ -163,14 +180,14 @@ public class LocalHttpServer {
             cmd.add("--listen-port"); cmd.add(String.valueOf(sdPort));
             cmd.add("--model-dir"); cmd.add(modelsDir.getAbsolutePath());
 
-            addArg(cmd, "-m", cfg.optString("modelPath", ""));
+            addArg(cmd, "-m", modelPath);
             addArg(cmd, "--diffusion-model", cfg.optString("diffusionModel", ""));
             addArg(cmd, "--vae", cfg.optString("vaePath", ""));
             addArg(cmd, "--clip_l", cfg.optString("clipLPath", ""));
             addArg(cmd, "--t5xxl", cfg.optString("t5Path", ""));
             addArg(cmd, "--lora-model-dir", cfg.optString("loraDir", ""));
 
-            String backend = cfg.optString("backend", "vulkan");
+            String backend = forceCpu ? "cpu" : cfg.optString("backend", "vulkan");
             if ("cpu".equals(backend)) {
                 cmd.add("--backend"); cmd.add("cpu");
             }
@@ -192,7 +209,7 @@ public class LocalHttpServer {
             if (cfg.optBoolean("vaeOnCpu", false)) cmd.add("--vae-on-cpu");
             if (cfg.optBoolean("mmap", true)) cmd.add("--mmap");
 
-            appendLog("[LocalGen] Launching: " + String.join(" ", cmd));
+            appendLog("[LocalGen] Launching (" + backend + "): " + String.join(" ", cmd));
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
             Map<String, String> env = pb.environment();
@@ -200,21 +217,136 @@ public class LocalHttpServer {
             env.put("LD_LIBRARY_PATH", (oldLd == null || oldLd.isEmpty()) ? nativeDir : (nativeDir + ":" + oldLd));
             pb.directory(context.getFilesDir());
 
+            final long startedAt = System.currentTimeMillis();
             sdProcess = pb.start();
+            activeModelPath = modelPath;
             final Process proc = sdProcess;
+            final boolean canFallbackCpu = !forceCpu && !"cpu".equals(backend);
+
             pool.execute(() -> {
+                String lastLine = "";
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
                     String line;
                     while ((line = br.readLine()) != null) {
                         appendLog(line);
+                        if (!line.trim().isEmpty()) lastLine = line.trim();
                     }
                 } catch (IOException ignored) {}
                 try {
                     int code = proc.waitFor();
                     appendLog("[LocalGen] sd-server exited (code " + code + ")");
+                    long livedMs = System.currentTimeMillis() - startedAt;
+                    if (code != 0 && canFallbackCpu && livedMs < 6000 && alive) {
+                        appendLog("[LocalGen] Vulkan failed on this device — automatically falling back to CPU...");
+                        try {
+                            startEngine(cfg, true);
+                            return;
+                        } catch (Exception ex) {
+                            lastError = "CPU fallback failed: " + ex.getMessage();
+                        }
+                    } else if (code != 0) {
+                        lastError = lastLine.isEmpty() ? ("Backend exited with code " + code) : lastLine;
+                    }
                 } catch (InterruptedException ignored) {}
             });
         }
+    }
+
+    private void startStarterDownload(String urlStr, String filename) {
+        synchronized (dlLock) {
+            if (dlActive) return;
+            dlActive = true;
+            dlCancel = false;
+            dlFilename = new File(filename).getName();
+            dlDownloaded = 0;
+            dlTotal = 0;
+            dlError = "";
+            dlDonePath = "";
+        }
+        pool.execute(() -> {
+            File partFile = new File(modelsDir, dlFilename + ".part");
+            File finalFile = new File(modelsDir, dlFilename);
+            HttpURLConnection conn = null;
+            try {
+                String curUrl = urlStr;
+                for (int hops = 0; hops < 6; hops++) {
+                    conn = (HttpURLConnection) new URL(curUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(60000);
+                    conn.setRequestProperty("User-Agent", "LocalGenStudio/1.2");
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null) throw new IOException("Redirect missing Location");
+                        curUrl = loc.startsWith("http") ? loc : new URL(new URL(curUrl), loc).toString();
+                        continue;
+                    }
+                    if (code != 200) throw new IOException("HTTP " + code + " downloading model");
+                    break;
+                }
+                long len = conn.getContentLengthLong();
+                synchronized (dlLock) { dlTotal = len > 0 ? len : 0; }
+                try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                     OutputStream os = new FileOutputStream(partFile)) {
+                    byte[] buf = new byte[131072];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        if (dlCancel) {
+                            os.close();
+                            partFile.delete();
+                            synchronized (dlLock) { dlActive = false; dlError = "Download cancelled"; }
+                            return;
+                        }
+                        os.write(buf, 0, n);
+                        synchronized (dlLock) { dlDownloaded += n; }
+                    }
+                }
+                if (finalFile.exists()) finalFile.delete();
+                if (!partFile.renameTo(finalFile)) throw new IOException("Could not save model file");
+                synchronized (dlLock) {
+                    dlDonePath = finalFile.getAbsolutePath();
+                    dlActive = false;
+                }
+            } catch (Exception e) {
+                partFile.delete();
+                synchronized (dlLock) {
+                    dlError = e.getMessage() != null ? e.getMessage() : "Download failed";
+                    dlActive = false;
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private JSONArray buildStarterModelsJson() throws Exception {
+        JSONArray arr = new JSONArray();
+        arr.put(starterItem("counterfeit-v25", "Anime Fast (Counterfeit V2.5)", "Recommended for Phones", "2.0 GB", "sd15",
+            "Fast SD 1.5 anime model. Runs smoothly on 4–8 GB Android phones & any PC.",
+            "Counterfeit-V2.5_fp16.safetensors",
+            "https://huggingface.co/gsdf/Counterfeit-V2.5/resolve/main/Counterfeit-V2.5_fp16.safetensors"));
+        arr.put(starterItem("ssd-1b", "Compact SDXL (SSD-1B)", "8 GB+ Phones & PC", "4.2 GB", "sdxl",
+            "Lighter, faster SDXL model with sharper detail than SD 1.5.",
+            "SSD-1B.safetensors",
+            "https://huggingface.co/segmind/SSD-1B/resolve/main/SSD-1B.safetensors"));
+        arr.put(starterItem("illustrious-xl", "Illustrious XL v0.1", "NovelAI-Style Anime HQ", "6.5 GB", "sdxl",
+            "High-detail Danbooru-tag anime SDXL model. Best on 12 GB+ phones & Windows PCs.",
+            "Illustrious-XL-v0.1.safetensors",
+            "https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0/resolve/main/Illustrious-XL-v0.1.safetensors"));
+        arr.put(starterItem("animagine-xl-4", "Animagine XL 4.0", "Anime HQ SDXL", "6.5 GB", "sdxl",
+            "Crisp modern anime SDXL checkpoint. Best on 12 GB+ phones & Windows PCs.",
+            "animagine-xl-4.0.safetensors",
+            "https://huggingface.co/cagliostrolab/animagine-xl-4.0/resolve/main/animagine-xl-4.0.safetensors"));
+        return arr;
+    }
+
+    private static JSONObject starterItem(String id, String name, String badge, String size, String family, String desc, String filename, String url) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", id); o.put("name", name); o.put("badge", badge); o.put("size", size);
+        o.put("family", family); o.put("desc", desc); o.put("filename", filename); o.put("url", url);
+        return o;
     }
 
     private static void addArg(List<String> cmd, String flag, String val) {
@@ -282,11 +414,51 @@ public class LocalHttpServer {
                 sendJson(out, 200, buildModelsJson().toString());
                 return;
             }
+            if ("/api/starter-models".equals(path)) {
+                JSONObject j = new JSONObject();
+                j.put("models", buildStarterModelsJson());
+                sendJson(out, 200, j.toString());
+                return;
+            }
+            if ("/api/models/download".equals(path) && "POST".equals(method)) {
+                JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                String u = req.optString("url", "");
+                String fn = req.optString("filename", "");
+                if (u.isEmpty() || fn.isEmpty()) {
+                    sendJson(out, 400, "{\"error\":\"Missing url or filename\"}");
+                    return;
+                }
+                startStarterDownload(u, fn);
+                sendJson(out, 200, "{\"ok\":true}");
+                return;
+            }
+            if ("/api/models/download/status".equals(path)) {
+                JSONObject j = new JSONObject();
+                synchronized (dlLock) {
+                    j.put("active", dlActive);
+                    j.put("filename", dlFilename);
+                    j.put("downloadedBytes", dlDownloaded);
+                    j.put("totalBytes", dlTotal);
+                    int pct = (dlTotal > 0) ? (int) Math.min(100, (dlDownloaded * 100L) / dlTotal) : 0;
+                    j.put("percent", pct);
+                    j.put("error", dlError);
+                    j.put("donePath", dlDonePath);
+                }
+                sendJson(out, 200, j.toString());
+                return;
+            }
+            if ("/api/models/download/cancel".equals(path)) {
+                dlCancel = true;
+                sendJson(out, 200, "{\"ok\":true}");
+                return;
+            }
             if ("/api/engine/status".equals(path)) {
                 JSONObject j = new JSONObject();
                 boolean running = isEngineRunning();
                 j.put("running", running);
                 j.put("ready", running && isSdReady());
+                j.put("modelPath", activeModelPath);
+                j.put("lastError", lastError);
                 j.put("logs", getLogs());
                 sendJson(out, 200, j.toString());
                 return;
@@ -294,11 +466,11 @@ public class LocalHttpServer {
             if ("/api/engine/start".equals(path) && "POST".equals(method)) {
                 try {
                     JSONObject cfg = new JSONObject(new String(body, StandardCharsets.UTF_8));
-                    startEngine(cfg);
+                    startEngine(cfg, false);
                     sendJson(out, 200, "{\"ok\":true}");
                 } catch (Exception e) {
                     JSONObject err = new JSONObject();
-                    err.put("error", e.getMessage());
+                    err.put("error", e.getMessage() != null ? e.getMessage() : "Failed to start backend");
                     sendJson(out, 500, err.toString());
                 }
                 return;
@@ -338,16 +510,17 @@ public class LocalHttpServer {
             if (path.startsWith("/api/outputs/file/")) {
                 String name = new File(URLDecoder.decode(path.substring("/api/outputs/file/".length()), "UTF-8")).getName();
                 File f = new File(outputsDir, name);
-                if (!f.exists()) {
-                    sendText(out, 404, "Not found");
-                    return;
-                }
+                if (!f.exists()) { sendText(out, 404, "Not found"); return; }
                 byte[] bytes = readAll(new FileInputStream(f));
                 sendResponse(out, 200, "image/png", bytes);
                 return;
             }
 
-            // Serve static shared UI from assets/www/
+            if ("/favicon.ico".equals(path)) {
+                sendResponse(out, 204, "image/x-icon", new byte[0]);
+                return;
+            }
+
             String assetPath = "/".equals(path) ? "www/index.html" : "www" + path;
             try (InputStream ais = context.getAssets().open(assetPath)) {
                 byte[] data = readAll(ais);
@@ -370,9 +543,7 @@ public class LocalHttpServer {
             if (ct != null) conn.setRequestProperty("Content-Type", ct);
             if ("POST".equals(method) || "PUT".equals(method)) {
                 conn.setDoOutput(true);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(body);
-                }
+                try (OutputStream os = conn.getOutputStream()) { os.write(body); }
             }
             int code = conn.getResponseCode();
             InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
@@ -381,7 +552,7 @@ public class LocalHttpServer {
             if (respCt == null) respCt = "application/json";
             sendResponse(out, code, respCt, respBytes);
         } catch (IOException e) {
-            sendJson(out, 502, "{\"error\":\"sd-server is not responding yet. Start the engine with a model in Engine & Models.\"}");
+            sendJson(out, 502, "{\"error\":\"Model is still loading. Try again in a moment.\"}");
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -390,8 +561,7 @@ public class LocalHttpServer {
     private JSONObject buildHardwareJson() throws Exception {
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-        long totalMB = 6144;
-        long freeMB = 2048;
+        long totalMB = 6144, freeMB = 2048;
         if (am != null) {
             am.getMemoryInfo(mi);
             totalMB = mi.totalMem / (1024L * 1024L);
@@ -404,6 +574,7 @@ public class LocalHttpServer {
 
         JSONObject j = new JSONObject();
         j.put("platform", "Android " + Build.VERSION.RELEASE + " (" + Build.MODEL + ")");
+        j.put("isAndroid", true);
         j.put("arch", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a");
         j.put("totalRamMB", totalMB);
         j.put("freeRamMB", freeMB);
@@ -420,25 +591,19 @@ public class LocalHttpServer {
         dirs.add(modelsDir);
         File pubDocs = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "LocalGen/models");
         if (pubDocs.exists() && pubDocs.isDirectory()) dirs.add(pubDocs);
-
-        for (File dir : dirs) {
-            scanModels(dir, dir, arr);
-        }
+        for (File dir : dirs) scanModels(dir, arr);
         JSONObject j = new JSONObject();
         j.put("models", arr);
         j.put("modelsDir", modelsDir.getAbsolutePath());
         return j;
     }
 
-    private static void scanModels(File root, File dir, JSONArray out) throws Exception {
+    private static void scanModels(File dir, JSONArray out) throws Exception {
         File[] files = dir.listFiles();
         if (files == null) return;
         Arrays.sort(files);
         for (File f : files) {
-            if (f.isDirectory()) {
-                scanModels(root, f, out);
-                continue;
-            }
+            if (f.isDirectory()) { scanModels(f, out); continue; }
             String low = f.getName().toLowerCase(Locale.US);
             if (low.endsWith(".safetensors") || low.endsWith(".ckpt") || low.endsWith(".gguf") || low.endsWith(".bin")) {
                 JSONObject o = new JSONObject();
@@ -516,6 +681,7 @@ public class LocalHttpServer {
         String hdr = "HTTP/1.1 " + code + " OK\r\n"
                 + "Content-Type: " + mime + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(hdr.getBytes(StandardCharsets.UTF_8));
         out.write(body);
